@@ -1,0 +1,94 @@
+name: Naol Game Bot Studio CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build APK & Run Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 2. Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 3. Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: 4. Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 5. Prepare Debug Signing Keystore
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: 6. Grant Execute Permission for Gradle Wrapper
+        run: chmod +x ./gradlew
+
+      - name: 7. Validate Gradle Project Tasks
+        run: ./gradlew tasks --all
+
+      - name: 8. Compile Debug Kotlin & Test Sources
+        run: ./gradlew :app:compileDebugKotlin :app:compileDebugUnitTestKotlin
+
+      - name: 9. Run Unit & Robolectric Tests
+        run: ./gradlew :app:testDebugUnitTest
+
+      - name: 10. Build Installable Debug APK
+        run: ./gradlew :app:assembleDebug
+
+      - name: 11. Build Signed Release APK (If Secrets Configured)
+        if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "${KEYSTORE_PATH}"
+          ./gradlew :app:assembleRelease
+
+      - name: 12. Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: naol-game-bot-studio-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 13. Upload Release APK Artifact (If Built)
+        if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: naol-game-bot-studio-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: 14. Upload Test Reports on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: app/build/reports/tests/
